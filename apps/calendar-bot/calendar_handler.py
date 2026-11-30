@@ -25,6 +25,8 @@ v2.0 | 2026-11-27 | check_duplicates - 기간 한 번에 조회, 항공 스케�
      | 같은 날+같은 제목이면 중복 처리 (등록 시 중복은 자동 제외하는 기능용)
 v2.1 | 2026-11-28 | 항공 스케줄표(input_type=schedule) 일정은 아내 일정이라 색상
      | 구분 - colorId=SCHEDULE_COLOR_ID(기본 3, 보라)로 등록
+v2.2 | 2026-11-30 | 저녁 일정(제목에 저녁/석식/만찬/디너/회식 또는 18시 이후 시작)은
+     | colorId=DINNER_COLOR_ID(기본 6, 주황). 항공 스케줄표 일정은 보라 우선
 """
 
 import os
@@ -63,6 +65,18 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 CALENDAR_BASE = "https://www.googleapis.com/calendar/v3"
 # [v2.1] 항공 스케줄표(아내 근무 일정: 비행·DAY OFF·STBY) 색상. 3 = 포도(보라)
 SCHEDULE_COLOR_ID = os.environ.get("SCHEDULE_COLOR_ID", "3")
+# [v2.2] 저녁 일정 색상. 6 = 귤(주황)
+DINNER_COLOR_ID = os.environ.get("DINNER_COLOR_ID", "6")
+DINNER_KEYWORDS = ("저녁", "석식", "만찬", "디너", "회식")
+
+
+def _is_dinner(event: dict) -> bool:
+    """제목에 저녁 관련 단어가 있거나 18시 이후 시작하는 일정"""
+    title = event.get("title") or ""
+    if any(k in title for k in DINNER_KEYWORDS):
+        return True
+    time_start = event.get("time_start") or ""
+    return bool(time_start) and time_start >= "18:00"
 
 
 def _get_access_token() -> str:
@@ -154,8 +168,11 @@ class CalendarHandler:
             body["location"] = location
         if description:
             body["description"] = description
-        if event.get("input_type") == "schedule" and SCHEDULE_COLOR_ID:
-            body["colorId"] = SCHEDULE_COLOR_ID
+        if event.get("input_type") == "schedule":
+            if SCHEDULE_COLOR_ID:
+                body["colorId"] = SCHEDULE_COLOR_ID
+        elif DINNER_COLOR_ID and _is_dinner(event):
+            body["colorId"] = DINNER_COLOR_ID
         return body
 
     def add_events(self, events: list) -> list:
