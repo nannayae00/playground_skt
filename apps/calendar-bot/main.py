@@ -43,6 +43,8 @@ v3.1 | 2026-09-20 | 일정을 여러 메시지로 나눠 보내면 확인 누르
      | waiting_confirm 상태면 새 일정을 이어붙이도록 수정 (handle_text, handle_image)
 v3.3 | 2026-11-27 | 등록 시 이미 캘린더에 있는 일정은 자동으로 빼고 새 일정만 확인 카드에
      | 올림 (_prepare_confirm). 예전엔 중복이 있으면 '그냥 등록'으로 전체를 등록했음
+v3.4 | 2026-11-30 | 삭제 요청에 날짜가 있으면 그 날짜 일정만 보여줌. 수정 확인 카드에
+     | "다음 일정들을 등록할까요?" 문구가 섞여 나오던 것 - 일정 한 줄만 표시
 """
 
 import os
@@ -408,6 +410,10 @@ def handle_natural_language(chat_id: int, text: str):
             keyword = intent.get("keyword", "")
             send_message(chat_id, f"🔍 <b>'{esc(keyword)}'</b> 일정을 찾고 있어요...")
             events = calendar.search_events(keyword)
+            # [v3.4] "오늘 항저우 취소"처럼 날짜가 있으면 그 기간 일정만
+            if intent.get("date_from"):
+                df, dt = parse_date_range(intent["date_from"], intent.get("date_to") or intent["date_from"])
+                events = [e for e in events if df.strftime("%Y-%m-%d") <= e["date"] <= dt.strftime("%Y-%m-%d")]
             if not events:
                 send_message(chat_id, f"📭 '{esc(keyword)}' 일정을 찾지 못했어요.")
             else:
@@ -456,7 +462,7 @@ def handle_natural_language(chat_id: int, text: str):
                     send_message(chat_id, "❗ 수정 내용을 이해하지 못했어요.")
                     return
                 sessions.set(chat_id, {"state": "waiting_modify_confirm", "original": ev, "modified": modified})
-                msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_events_message([modified])}"
+                msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_event_line(modified)}"
                 send_message(chat_id, msg, make_modify_confirm_keyboard())
             except Exception as ce:
                 logger.error(f"Modify error: {ce}", exc_info=True)
@@ -668,7 +674,7 @@ def handle_modify_reedit(chat_id: int, text: str, session: dict):
             send_message(chat_id, "❗ 수정 내용을 이해하지 못했어요.")
             return
         sessions.set(chat_id, {"state": "waiting_modify_confirm", "original": original, "modified": modified})
-        msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_events_message([modified])}"
+        msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_event_line(modified)}"
         send_message(chat_id, msg, make_modify_confirm_keyboard())
     except Exception as e:
         send_message(chat_id, f"❗ 수정 오류: {esc(str(e))}")
@@ -758,7 +764,7 @@ def handle_callback(callback: dict):
             send_message(chat_id, "❗ 수정 내용을 이해하지 못했어요.")
             return
         sessions.set(chat_id, {"state": "waiting_modify_confirm", "original": ev, "modified": modified})
-        msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_events_message([modified])}"
+        msg = f"✏️ <b>이렇게 수정할까요?</b>\n\n{format_event_line(modified)}"
         send_message(chat_id, msg, make_modify_confirm_keyboard())
 
     elif data == "modify_reedit":
@@ -775,7 +781,7 @@ def handle_callback(callback: dict):
         success = calendar.update_event(original["id"], modified)
         sessions.clear(chat_id)
         if success:
-            send_message(chat_id, f"✅ 일정이 수정됐어요!\n\n{format_events_message([modified])}")
+            send_message(chat_id, f"✅ 일정이 수정됐어요!\n\n{format_event_line(modified)}")
         else:
             send_message(chat_id, "❗ 수정 중 오류가 발생했어요.")
 
