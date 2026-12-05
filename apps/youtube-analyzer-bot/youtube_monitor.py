@@ -76,6 +76,8 @@
 #       | 이내 발행분만 순위 대상으로 제한, 신규추가는 NEW_ADDED_MIN_VIEWS(1000)
 #       | 미만 제외. 대상에서 빠진 "놓쳤던 뉴스"도 mark_seen은 그대로 되어
 #       | 다음 실행에 다시 잡히진 않음(상세분석도 더는 안 나감)
+# v3.2 | 2026-12-02 | ONLINE_CHANNEL_KEYWORDS에 KT 냅냅("KT 냅냅"/"냅냅 요금제") 추가
+#       | (12/1 발표·12/8 개통). mvno_classifier v1.5 온라인다이렉트 판정과 짝
 
 import os
 import html
@@ -145,6 +147,8 @@ ONLINE_CHANNEL_KEYWORDS = [
     "SKT 에어 요금제",   # SKT
     "너겟 요금제",       # LG U+
     "요고 요금제",       # KT
+    "KT 냅냅",           # KT 디지털 통신 브랜드 (2026-12-01 발표) [v3.2]
+    "냅냅 요금제",       # KT
 ]
 
 VIRAL_THRESHOLD_PCT = 50

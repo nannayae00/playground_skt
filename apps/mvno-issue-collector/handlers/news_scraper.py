@@ -1,5 +1,5 @@
 """
-handlers/news_scraper.py  v1.4
+handlers/news_scraper.py  v1.5
 작성일: 2026-10-05
 
 [수정 이력]
@@ -11,6 +11,8 @@ handlers/news_scraper.py  v1.4
 [v1.4 / 2026-11-19] 확인 버튼 없이 바로 mvno_issues에 자동 등록 + 결과 메시지에 수정/삭제 버튼.
                     유사 이슈가 있으면 새로 만들지 않고 기존 이슈 related_articles에 링크 추가.
                     기사 전용 정제(refine_news_article)로 요약 품질 개선
+[v1.5 / 2026-12-02] KT 냅냅(12/1 발표) 검색어 추가 + MNO 2nd 브랜드·온라인 전용 요금제
+                    (SKT 에어, KT 요고·냅냅, LG U+ 너겟)는 알뜰폰과 직접 경쟁하므로 relevant 로 판정
 
 [개요]
 하루 1회, 알뜰폰/MVNO 관련 뉴스를 Google News RSS에서 수집해
@@ -76,6 +78,7 @@ NEWS_SEARCH_KEYWORDS = [
     "MVNO",
     "알뜰폰 요금제",
     "알뜰폰 정책",
+    "냅냅",          # [v1.5] KT 디지털 통신 브랜드 (2026-12-01 발표, 12/8 개통)
 ]
 
 _db = None
@@ -386,7 +389,9 @@ _TRIAGE_PROMPT = """당신은 SKT MVNO(알뜰폰) 팀의 뉴스 모니터링 담
    상세해 보이는 제목을 선택).
 3. 각 대표 기사에 대해 판단하세요:
    - relevant: SKT MVNO 팀 업무와 실제로 관련있는 알뜰폰/MVNO 산업 뉴스인가?
-     (단순 통신 일반 뉴스, 알뜰폰과 무관한 내용은 false)
+     (단순 통신 일반 뉴스, 알뜰폰과 무관한 내용은 false. 단, MNO 2nd 브랜드·온라인 전용
+      요금제(SKT 에어, KT 요고·냅냅, LG U+ 너겟 등)는 자급제·유심 고객을 두고 알뜰폰과 직접
+      경쟁하므로 relevant=true)
    - advertorial: 분석 가치 없이 판매만 유도하는 단순 홍보 기사인가?
      (예: 이미 있는 요금제의 할인 이벤트·사은품·기념 행사 안내, "지금 가입하면 혜택" 식 기사는 true.)
      ※ 주요 경쟁 MVNO(KT엠모바일, U+유모바일, LG헬로비전/헬로모바일, KT스카이라이프, 스마텔,
@@ -457,6 +462,7 @@ _CONFIRM_PROMPT = """당신은 SKT MVNO(알뜰폰) 팀의 뉴스 모니터링 �
 
 [팀 포지션]
 당사: SKT MVNO 운영사. 경쟁사: KT계열(KTM), LG계열(유모바일/헬로모바일) MVNO.
+MNO 2nd 브랜드·온라인 전용 요금제(SKT 에어, KT 요고·냅냅, LG U+ 너겟)도 알뜰폰과 직접 경쟁 → relevant=true.
 
 [판단 기준]
 - advertorial=true는 기존 상품 할인·사은품·행사 안내처럼 분석 가치 없는 판매 유도 기사만.
