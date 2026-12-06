@@ -228,6 +228,49 @@ def get_driver() -> webdriver.Chrome:
     return driver
 
 
+def _login_fail_alert(driver, n: int) -> str:
+    """[추가 20261206] 비밀번호 후보 전부 실패 시 화면 캡처를 개인방으로 전송 (같은 날 6시간에 1번만).
+    경고창/안내 문구도 읽어서 사진 설명에 넣음. 비밀번호 칸은 화면에 ●로만 보임."""
+    note = ''
+    try:
+        a = driver.switch_to.alert
+        note = (a.text or '').strip()
+        a.accept()
+    except Exception:
+        pass
+    if not note:
+        try:
+            body = driver.find_element(By.TAG_NAME, 'body').text
+            hits = [l.strip() for l in body.splitlines()
+                    if any(k in l for k in ('비밀번호', '잠금', '잠김', '실패', '변경', '오류', '만료'))]
+            note = ' / '.join(hits[:3])[:200]
+        except Exception:
+            pass
+    try:
+        import requests
+        from google.cloud import firestore
+        db = firestore.Client(project=os.environ.get('GCP_PROJECT', 'mvno-484509'), database='mvno-data')
+        ref = db.collection('ktoa_health').document('brand_login')
+        last = (ref.get().to_dict() or {}).get('last_shot_at')
+        now = datetime.now(timezone.utc)
+        if last and (now - last).total_seconds() < 6 * 3600:
+            return note
+        token = os.environ.get("TELEGRAM_TOKEN")
+        if token:
+            cap = f"⚠️ KTOA 로그인 실패 (사업자별 수집, 비밀번호 후보 {n}개 전부)\n비밀번호 변경·계정 잠김 확인 필요"
+            if note:
+                cap += f"\n화면 문구: {note}"
+            requests.post(f"https://api.telegram.org/bot{token}/sendPhoto",
+                          data={"chat_id": PERSONAL_CHAT_ID, "caption": cap[:1000]},
+                          files={"photo": ("ktoa_login_fail.png", driver.get_screenshot_as_png(), "image/png")},
+                          timeout=20)
+            ref.set({'last_shot_at': now, 'note': note}, merge=True)
+            log.info("로그인 실패 화면 전송 (개인방)")
+    except Exception as e:
+        log.warning(f"로그인 실패 화면 전송 실패 (무시): {e}")
+    return note
+
+
 def login(driver: webdriver.Chrome) -> None:
     """
     비밀번호 후보(_get_pw_candidates())를 순서대로 시도 - 로그인 폼(#userid)이
@@ -274,9 +317,11 @@ def login(driver: webdriver.Chrome) -> None:
 
         log.warning(f"로그인 실패로 추정({i}번째 비밀번호 후보) - 다음 후보로 재시도")
 
+    note = _login_fail_alert(driver, len(candidates))
     raise RuntimeError(
         f"비밀번호 후보 {len(candidates)}개 전부 로그인 실패 - "
         f"KTOA_USER_PW_CANDIDATES 최신값 확인 필요(3개월 주기 변경)"
+        + (f" | 화면 문구: {note}" if note else "")
     )
 
 
