@@ -76,6 +76,14 @@
 #       | 이내 발행분만 순위 대상으로 제한, 신규추가는 NEW_ADDED_MIN_VIEWS(1000)
 #       | 미만 제외. 대상에서 빠진 "놓쳤던 뉴스"도 mark_seen은 그대로 되어
 #       | 다음 실행에 다시 잡히진 않음(상세분석도 더는 안 나감)
+# v3.2 | 2026-12-02 | ONLINE_CHANNEL_KEYWORDS에 KT 냅냅("KT 냅냅"/"냅냅 요금제") 추가
+#       | (12/1 발표·12/8 개통). mvno_classifier v1.5 온라인다이렉트 판정과 짝
+# v3.3 | 2026-12-05 | 요약 메시지 압축 ("TMI" 피드백 — 12/5 신규 52건 중 볼 만한 건 10건 남짓).
+#       | digest_triage(Gemini flash 1회)로 신규+급등을 주제별로 묶고 주목/참고/접음으로
+#       | 나눠 표시. 📊 상세분석은 '주목' 토픽 영상만. 급등은 조회 5천 이상만.
+#       | 검색어 "리브엠" → "KB리브모바일" (화장품 '리브엠 워터핏' 오탐).
+#       | 시험용 env: DIGEST_DRY_RUN=1(전송·저장 없이 출력), REPLAY_SINCE=ISO시각
+#       | (검색 대신 그 이후 seen 처리된 영상으로 요약만 재구성)
 
 import os
 import html
@@ -91,6 +99,7 @@ from youtube_client import search_videos, get_video_info, get_comments, QuotaExc
 from transcript_handler import get_transcript, summarize_video
 from comment_analyzer import analyze_comments, save_analysis_to_firestore, get_gemini_stats
 from mvno_classifier import classify_post, detect_trend_issues
+from digest_triage import triage_videos
 
 logging.basicConfig(
     format="%(asctime)s — %(name)s — %(levelname)s — %(message)s",
@@ -121,7 +130,7 @@ MONITOR_KEYWORDS = [
 SUBSIDIARY_KEYWORDS = [
     "헬로모바일",
     "헬로비전 알뜰폰",
-    "리브엠",
+    "KB리브모바일",   # [v3.3] "리브엠"은 화장품 브랜드(리브엠 워터핏)와 겹쳐 오탐
     "텔링크",
     "유모바일",
     "엠모바일",
@@ -145,9 +154,14 @@ ONLINE_CHANNEL_KEYWORDS = [
     "SKT 에어 요금제",   # SKT
     "너겟 요금제",       # LG U+
     "요고 요금제",       # KT
+    "KT 냅냅",           # KT 디지털 통신 브랜드 (2026-12-01 발표) [v3.2]
+    "냅냅 요금제",       # KT
 ]
 
 VIRAL_THRESHOLD_PCT = 50
+VIRAL_MIN_VIEWS = 5_000   # [v3.3] 급등은 현재 조회 5천 이상만 (1.3천→2.5천 같은 소형 쇼츠 제외)
+DRY_RUN = os.environ.get("DIGEST_DRY_RUN") == "1"
+REPLAY_SINCE = os.environ.get("REPLAY_SINCE", "")
 
 # [v3.0] 온라인 채널 키워드(T다이렉트샵/에어/너겟/요고)가 3사 공식 채널 자체를
 # 잡아올 때가 있는데, 조회수가 압도적으로 커서 상위 TOP_DETAIL_COUNT를 독차지해
@@ -520,12 +534,98 @@ def build_run_summary(
     return messages or ["\n".join(lines)]
 
 
+def _split_messages(lines: list, limit: int = 3500) -> list:
+    messages, current = [], ""
+    for line in lines:
+        if len(current) + len(line) + 1 > limit:
+            messages.append(current.strip())
+            current = ""
+        current += line + "\n"
+    if current.strip():
+        messages.append(current.strip())
+    return messages or ["\n".join(lines)]
+
+
+def build_digest(run_time: str, total_searched: int, triage: dict, top: list, all_new: list) -> list:
+    """[v3.3] 주제별 압축 요약: 🎯 주목(이유+대표 링크) / 📎 참고(한 줄) / 🗂 접음(사유별 건수)."""
+    topics = triage["topics"]
+    top_ids = {v.get("video_id") for v in top}
+    by_tier = {t: [x for x in topics if x["tier"] == t] for t in ("주목", "참고", "접음")}
+    cnt = lambda tier: sum(len(x["videos"]) + len(x["viral"]) for x in by_tier[tier])
+
+    def max_views(tp):
+        vals = [v.get("view_count", 0) for v in tp["videos"]] + [i["new_count"] for _, i in tp["viral"]]
+        return max(vals) if vals else 0
+
+    lines = [f"📊 <b>YouTube 센싱</b> — {run_time}"]
+    dates = [v.get("published_at", "") for v in all_new if v.get("published_at")]
+    head = ""
+    if dates:
+        lo, hi = min(dates)[5:], max(dates)[5:]
+        head = f"📅 발행 {lo if lo == hi else lo + '~' + hi} · "
+    n_viral = sum(len(x["viral"]) for x in topics)
+    lines.append(f"{head}신규 {len(all_new)} · 급등 {n_viral} → 주목 {len(by_tier['주목'])}건 / 참고 {cnt('참고')} / 접음 {cnt('접음')}")
+
+    if by_tier["주목"]:
+        lines.append("\n🎯 <b>주목</b>")
+        for i, tp in enumerate(sorted(by_tier["주목"], key=max_views, reverse=True), 1):
+            n = len(tp["videos"]) + len(tp["viral"])
+            meta = [f"{n}건" if n > 1 else "", f"최대 {_fmt(max_views(tp))}"]
+            if tp["viral"]:
+                meta.append("급등 +" + str(max(inf["increase_pct"] for _, inf in tp["viral"])) + "%")
+            lines.append(f"{i}. <b>{html.escape(tp['name'])}</b> ({', '.join(m for m in meta if m)})")
+            if tp["why"]:
+                lines.append(f"   → {html.escape(tp['why'])}")
+            reps = [(v, v.get("view_count", 0)) for v in tp["videos"]] + [(v, inf["new_count"]) for v, inf in tp["viral"]]
+            reps.sort(key=lambda x: x[1], reverse=True)
+            for v, views in reps[:2]:
+                mark = "📊" if v.get("video_id") in top_ids else "·"
+                lines.append(f"   {mark} {_link(v.get('title',''), v.get('url',''), 38)} ({_fmt(views)})")
+    else:
+        lines.append("\n🎯 주목할 신규 없음")
+
+    if by_tier["참고"]:
+        parts = []
+        for tp in sorted(by_tier["참고"], key=max_views, reverse=True):
+            vids = sorted([v for v in tp["videos"]] + [v for v, _ in tp["viral"]],
+                          key=lambda v: v.get("view_count", 0), reverse=True)
+            n = len(vids)
+            label = html.escape(tp["name"] or "기타")
+            parts.append(f'<a href="{vids[0].get("url","")}">{label}</a>' + (f" {n}" if n > 1 else ""))
+        lines.append("\n📎 <b>참고</b>: " + " · ".join(parts))
+
+    if by_tier["접음"]:
+        folded = {}
+        for tp in by_tier["접음"]:
+            folded[tp["fold"]] = folded.get(tp["fold"], 0) + len(tp["videos"]) + len(tp["viral"])
+        lines.append("\n🗂 접음: " + " · ".join(f"{k} {v}" for k, v in sorted(folded.items(), key=lambda x: -x[1])))
+
+    if top:
+        lines.append(f"\n📊 표시 {len(top)}건은 아래 상세분석 이어짐")
+    return _split_messages(lines)
+
+
+def _load_replay_candidates(since_iso: str) -> list:
+    """[v3.3 시험용] 검색 없이, since 이후 seen 처리된 영상으로 신규 후보를 재구성."""
+    out = []
+    for d in db.collection(SEEN_COLLECTION).where("first_seen_at", ">=", since_iso).stream():
+        v = d.to_dict()
+        v["_search_keyword"] = "(replay)"
+        v["_is_recent"] = is_recent_enough(v.get("published_at", ""), days=14)
+        v.setdefault("comment_count", 0)
+        out.append(v)
+    return out
+
+
 # ──────────────────────────────────────────────
 # 메인
 # ──────────────────────────────────────────────
 
 async def _send(bot, text, preview=False, parse_mode=None):
     """개인 + 팀 채널 동시 전송"""
+    if DRY_RUN:
+        print("=" * 60 + "\n" + text + "\n", flush=True)
+        return
     targets = [TELEGRAM_CHAT_ID]
     if TELEGRAM_TEAM_CHAT_ID:
         targets.append(TELEGRAM_TEAM_CHAT_ID)
@@ -563,10 +663,15 @@ async def run():
     # 댓글 감성) 리포트를 보내고 나머지는 압축 목록 한 장으로만 안내.
     # 키워드가 늘면서 한 번에 신규가 몰릴 때 채널이 도배되는 걸 막고,
     # 사소한 영상까지 Gemini로 분석하던 비용도 같이 줄어듦.
+    triage = None
     new_candidates = []  # [{video, keyword, is_recent}]
     viral_alerts   = []  # [(video, viral_info)] — [v2.8] 요약 메시지에 합쳐서 전송
 
     try:
+        if REPLAY_SINCE:
+            new_candidates = _load_replay_candidates(REPLAY_SINCE)
+            all_keyword_sets = []
+            logger.info(f"[replay] {REPLAY_SINCE} 이후 seen {len(new_candidates)}건으로 요약 재구성")
         for keyword, kw_type, search_order in all_keyword_sets:
             logger.info(f"검색: {keyword} ({kw_type}, {search_order})")
             # [v2.3] 쿼터 절감: 시의성이 중요한 핵심 MVNO 키워드만 관련도+최신순
@@ -597,7 +702,8 @@ async def run():
 
                     # 키워드/실행마다 한 번만 seen 처리 — 같은 영상이 다른 키워드로
                     # 다시 걸려도 여기서 이미 걸러짐
-                    mark_seen(video_id, video, classify_result)
+                    if not DRY_RUN:
+                        mark_seen(video_id, video, classify_result)
 
                     if is_recent or is_important:
                         video["_search_keyword"] = keyword
@@ -605,8 +711,8 @@ async def run():
                         new_candidates.append(video)
 
                 else:
-                    viral_info = update_view_count(video_id, video.get("view_count", 0))
-                    if viral_info.get("is_viral"):
+                    viral_info = {} if DRY_RUN else update_view_count(video_id, video.get("view_count", 0))
+                    if viral_info.get("is_viral") and viral_info.get("new_count", 0) >= VIRAL_MIN_VIEWS:
                         logger.info(f"급상승: {video['title'][:50]}")
                         viral_alerts.append((video, viral_info))
                         viral_count += 1
@@ -651,9 +757,22 @@ async def run():
             and is_recent_enough(v.get("published_at", ""), days=HOT_WINDOW_DAYS)
         ]
 
-        # [v2.8] 핫글/신규추가/급등을 한 메시지로 (HTML 하이퍼링크). 길면 여러 장
-        for summary_msg in build_run_summary(run_time, total_searched, top, rest, viral_alerts):
+        # [v3.3] 신규(30일 내 발행)+급등을 주제별로 묶어 주목/참고/접음으로 압축.
+        # 상세분석은 '주목' 토픽의 1,000회 초과 영상만. 트리아지 실패 시 기존 방식으로 폴백.
+        pool = [v for v in new_candidates if is_recent_enough(v.get("published_at", ""), days=HOT_WINDOW_DAYS)]
+        triage = triage_videos(pool, viral_alerts)
+        if triage is not None:
+            focus_ids = {v["video_id"] for tp in triage["topics"] if tp["tier"] == "주목" for v in tp["videos"]}
+            top = [v for v in hot_eligible if v["video_id"] in focus_ids][:TOP_DETAIL_COUNT]
+            rest = [v for v in pool if v["video_id"] not in {x["video_id"] for x in top}]
+            summary_msgs = build_digest(run_time, total_searched, triage, top, pool)
+        else:
+            summary_msgs = build_run_summary(run_time, total_searched, top, rest, viral_alerts)
+        for summary_msg in summary_msgs:
             await _send(bot, summary_msg, parse_mode="HTML")
+        if DRY_RUN:
+            logger.info(f"[dry_run] 상세분석 대상 {len(top)}건: {[v.get('title','')[:30] for v in top]}")
+            return
 
         for video in top:
             video_id  = video["video_id"]
@@ -721,6 +840,13 @@ async def run():
         "new_count": new_count,
         "viral_count": viral_count,
         "keywords": MONITOR_KEYWORDS + SUBSIDIARY_KEYWORDS + TREND_MONITOR_KEYWORDS,
+        # [v3.3] 메시지에서 접힌 영상도 여기서 찾아볼 수 있게 토픽 분류 저장
+        "topics": [
+            {"name": tp["name"], "tier": tp["tier"], "why": tp["why"], "fold": tp["fold"],
+             "videos": [{"title": v.get("title", ""), "url": v.get("url", ""), "views": v.get("view_count", 0)}
+                        for v in tp["videos"] + [x for x, _ in tp["viral"]]]}
+            for tp in (triage or {}).get("topics", [])
+        ],
         "logged_at": datetime.now(timezone.utc).isoformat(),
     })
 

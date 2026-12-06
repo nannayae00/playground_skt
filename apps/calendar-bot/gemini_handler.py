@@ -23,6 +23,10 @@ v2.4 | 2026-09-20 | "다음주 점심일정들 알려줘"처럼 날짜+키워드
      | list action에 keyword 필드 추가
 v2.5 | 2026-09-20 | cleanup_duplicates action 추가 - "다음주 중복된 일정
      | 확인해서 삭제해줘"처럼 특정 기간 중복 일정 찾아서 정리하는 요청 지원
+v2.6 | 2026-11-27 | 스케줄표 휴무·병가 코드 설명 추가 - ATDO/ADO/DO 등은 제목
+     | "DAY OFF" + description에 "코드 · 한글 의미", 병가/미확정 코드 매핑
+v2.7 | 2026-11-30 | "오늘 항저우 취소"가 modify로 분류돼 수정 카드가 뜨던 문제 -
+     | 취소/삭제류 표현은 delete_search로, 날짜 언급 시 date_from/date_to 추가
 """
 
 import os
@@ -97,6 +101,21 @@ def _build_parse_prompt() -> str:
 4. 당일 왕복: 출발편 SHOWUP ~ 귀국편 STA 로 합치기
 5. 체류 있는 왕복: date=출발일, date_end=귀국일로 합치기, 체류지 단독 일정 흡수
 6. STBY확인, 휴무, DAY OFF 등은 그대로 유지
+7. 휴무 코드(종일 일정): 제목은 "DAY OFF"로 통일하고, description에 "코드 · 한글 의미"를 넣음
+   (T_ 접두사가 붙은 코드는 T_를 뗀 코드와 같은 의미, description에는 원래 코드 표기)
+   - ATDO → "ATDO · 패턴 휴무"
+   - ADO → "ADO · 사전 배정 휴무"
+   - DO → "DO · 당월 배정 휴무" (T_DO면 "T_DO · 당월 배정 휴무")
+   - PDO → "PDO · 요청 휴무"
+   - CDO → "CDO · 보상 휴무"
+   - RCDO → "RCDO · 보상 휴무(인원 부족)"
+   - LDO → "LDO · 전년 미부여 휴무"
+   - DAF3 → "DAF3 · 휴무"
+8. 병가/미확정 코드(종일 일정): 아래 제목, description에 "코드 · 한글 의미"
+   - SIC2, SICA, CKLV (INJ/INE) → 제목 "병가(공상)"
+   - CKL3 (ILL) → 제목 "병가(사상)", SIC3 (HUJ) → 제목 "휴직(사상)"
+   - TEMP, UFS, DFS → 제목 "스케줄 미확정"
+9. STBY, T_STBY → 제목 "STBY확인요망", description "코드 · 대기"
 
 반드시 JSON 배열만 반환, 다른 텍스트 없음
 """
@@ -113,7 +132,8 @@ action 종류:
 - "add": 일정 추가
 - "list": 일정 조회
 - "search": 키워드 검색
-- "delete_search": 삭제 의도 + 키워드
+- "delete_search": 삭제 의도 + 키워드. "취소", "삭제", "지워", "캔슬", "없어졌어", "안 가" 등
+  일정이 없어졌다는 말은 modify가 아니라 반드시 delete_search
 - "analyze": 고차원 분석 질문 (바쁜 날, 가능한 날, 통계 등)
 - "modify": 기존 일정 수정 요청
 - "cleanup_duplicates": 특정 기간에 중복 등록된 일정을 찾아서 정리(삭제)해달라는 요청
@@ -123,7 +143,7 @@ action 종류:
 반환 형식:
 {{"action": "list", "date_from": "MM/DD", "date_to": "MM/DD", "keyword": "선택사항, 특정 종류의 일정만 필터링할 때만 (예: 점심, 회의, 골프)"}}
 {{"action": "search", "keyword": "키워드"}}
-{{"action": "delete_search", "keyword": "키워드"}}
+{{"action": "delete_search", "keyword": "키워드", "date_from": "MM/DD (날짜 언급 있을 때만)", "date_to": "MM/DD (날짜 언급 있을 때만)"}}
 {{"action": "analyze", "date_from": "MM/DD", "date_to": "MM/DD", "question": "원본질문"}}
 {{"action": "modify", "keyword": "수정할 일정 키워드", "date_from": "MM/DD", "date_to": "MM/DD", "request": "수정 요청 내용"}}
 {{"action": "cleanup_duplicates", "date_from": "MM/DD", "date_to": "MM/DD"}}
@@ -146,6 +166,10 @@ analyze 예시:
 - "4월에 점심 가능한 날" → {{"action": "analyze", "date_from": "04/01", "date_to": "04/30", "question": "4월에 점심 가능한 날"}}
 - "이번달 바쁜 날 TOP3" → {{"action": "analyze", "date_from": "04/01", "date_to": "04/30", "question": "이번달 바쁜 날 TOP3"}}
 - "다음주 오전 빈 시간" → {{"action": "analyze", "date_from": "MM/DD", "date_to": "MM/DD", "question": "다음주 오전 빈 시간"}}
+
+delete_search 예시:
+- "오늘 항저우 취소" → {{"action": "delete_search", "keyword": "항저우", "date_from": "오늘 MM/DD", "date_to": "오늘 MM/DD"}}
+- "골프 일정 삭제해줘" → {{"action": "delete_search", "keyword": "골프"}} (날짜 언급 없으면 date 필드 생략)
 
 modify 예시:
 - "27일 골프 9시로 바꿔줘" → {{"action": "modify", "keyword": "골프", "date_from": "03/27", "date_to": "03/27", "request": "시간을 9시로 변경"}}
