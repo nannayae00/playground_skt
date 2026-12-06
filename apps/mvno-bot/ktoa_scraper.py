@@ -336,8 +336,11 @@ def _capture_login_failure(driver) -> str:
     if not note:
         try:
             body = driver.find_element(By.TAG_NAME, 'body').text
+            # [수정 20261207] KTOA는 JS 경고창이 아니라 화면 안 팝업으로 'ID/패스워드 불일치'를 띄움 → 문구 조건 보완
             hits = [l.strip() for l in body.splitlines()
-                    if any(k in l for k in ('비밀번호', '잠금', '잠김', '실패', '변경', '오류', '만료'))]
+                    if len(l.strip()) <= 80 and any(k in l for k in (
+                        '비밀번호', '패스워드', '일치', '아이디', 'ID', '잠금', '잠김', '실패',
+                        '변경', '오류', '만료', '초과', '차단'))]
             note = ' / '.join(hits[:3])[:200]
         except Exception:
             pass
