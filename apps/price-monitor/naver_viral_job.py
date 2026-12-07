@@ -18,7 +18,7 @@ v2.0 (2026-12-07): 알뜰폰 전체로 확대, 텔레그램은 '바이럴'만
     결과 글마다 모든 사업자·브랜드 이름을 대조해 태그 (알뜰폰 글에 언급된 토스모바일도 잡힘)
   - 요청 수 관리: 사업자 검색은 최신순만, 하루 30건(상한)을 채운 경우에만 정확도순 추가.
     403/429 가 연속 3번이면 남은 검색을 멈춘다 (네이버 차단 방지)
-  - --summary(09:20 회차): 전날 바이럴 브랜드만 보낸다. 바이럴 기준(자발 글 = 퀴즈·앱테크·기사 공유 제외)
+  - --summary(09:20 회차): 전날 바이럴 브랜드만 보낸다. 바이럴 기준(자발 글 = 퀴즈·앱테크·판매·추천인·기사 공유 제외)
       · 자발 글 5건 이상 + 서로 다른 작성자(블로그/카페) 4곳 이상
       · 직전 7일 평균의 2배 이상 (그 브랜드를 수집한 날이 3일 미만이면 이 조건은 생략)
     해당 없으면 아무것도 보내지 않는다. 하루 집계는 naver_viral_daily/{날짜} 에 남김 (기준선 계산용)
@@ -29,7 +29,7 @@ v2.0 (2026-12-07): 알뜰폰 전체로 확대, 텔레그램은 '바이럴'만
   네이버 새 검색 화면은 start(페이지) 값을 무시하고 30건만 주므로 날짜를 하루 단위로 쪼갠다.
   하루 조회라 작성일은 그 날짜로 둔다
 - 제목+요약(카페는 댓글 미리보기 포함)에 브랜드명이 있어야 태그. 일상어와 겹치는 이름은 통신 단어 동반 필수
-- 글 성격: 퀴즈·앱테크 / 기사 공유 / 일반(후기·정리·질문)
+- 글 성격: 퀴즈·앱테크 / 판매·추천인(선불폰 개통 영업·추천인 코드) / 기사 공유 / 일반(후기·정리·질문)
 - Firestore mvno-data `naver_viral_posts/{url 해시}` 에 저장 (태그된 글만. 처음 본 시각 유지)
 
 [실행]
@@ -64,6 +64,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 TELECOM_KW = re.compile(r"요금제|통신|유심|이심|esim|5g|lte|무제한|데이터|번호이동|번이|개통|알뜰|약정|"
                         r"\bkt\b|skt|sk텔레콤|lg\s?u\+|유플|u\+|다이렉트|페이백|포인트", re.I)
+
+# 사업자 이름(단독 인정 안 되는 것) 동반 조건: 알뜰폰 가입 맥락 단어만 (포인트·데이터·인터넷은 TV·은행·여행 글에도 나옴)
+MVNO_CTX = re.compile(r"알뜰|유심|이심|esim|요금제|번호이동|번이|셀프\s?개통|개통|선불폰|후불", re.I)
+# 동반 이름에서 뺄 것: 은행·그룹 이름은 금융·기업 글에 압도적으로 많이 나옴
+WEAK_EXCLUDE_RE = re.compile(r"은행|그룹|플랫폼|인터내셔널|코리아$")
+# 판매·추천인 홍보 글 (자발 글에서 제외)
+PROMO_RE = re.compile(r"선불폰|선불\s?유심|선불\s?이심|회원번호|추천인|친구\s?초대|초대\s?코드|이벤트\s?코드|친구\s?추천|추천\s?코드")
 
 # 바이럴 기준
 VIRAL_MIN_POSTS = 5
@@ -187,7 +194,9 @@ def build_operator_brands(db, today):
         consumer = [k for k in kws if (k in PROVIDER_MAP or nospace(k).endswith("모바일"))
                     and not LEGAL_RE.search(k)]
         display = (next((k for k in consumer if nospace(k).endswith("모바일")), None)
-                   or (consumer[0] if consumer else company))
+                   or (consumer[0] if consumer else None)
+                   # 프로필 키워드는 보통 법인명 다음에 브랜드명 (앤알커뮤니케이션→앤텔레콤, 한국피엠오→밸류컴)
+                   or (prof["match_keywords"][-1] if prof and len(prof["match_keywords"]) > 1 else company))
         if display in ops:   # 같은 프로필로 묶인 회사
             ops[display]["inflow"] += inflow
             continue
@@ -196,7 +205,8 @@ def build_operator_brands(db, today):
         # 3글자 이하 일반 단어(미디어·큰사람·KT엠·KB·토스)는 오탐이 많아 제외
         weak = [k for k in kws + [display] if k not in strong and (len(nospace(k)) >= 4 or k in PROVIDER_MAP
                                                                  or (k in (display, company) and len(k) >= 3))]
-        weak = [k for k in dict.fromkeys(weak) if not (k.isascii() and len(nospace(k)) < 5)]   # WELL·KORO·GME 등
+        weak = [k for k in dict.fromkeys(weak) if not (k.isascii() and len(nospace(k)) < 5)   # WELL·KORO·GME 등
+                and not WEAK_EXCLUDE_RE.search(k)]
         query = display if nospace(display).endswith("모바일") else f"{display} 알뜰폰"
         ops[display] = dict(group="알뜰폰", queries=[query], company=company, inflow=inflow,
                             search=inflow >= OPERATOR_SEARCH_MIN_INFLOW,
@@ -243,6 +253,8 @@ def classify_kind(title, snippet):
     text = f"{title} {snippet}"
     if QUIZ_RE.search(text):
         return "퀴즈·앱테크"
+    if PROMO_RE.search(text):
+        return "판매·추천인"
     if NEWS_RE.search(text):
         return "기사 공유"
     return "일반"
@@ -262,7 +274,7 @@ def brand_match(cfg, title, snippet):
     # 사업자 방식: '~모바일'은 단독 인정, 나머지 이름은 통신 단어 동반
     for pat, need in ((cfg.get("strong"), False), (cfg.get("weak"), True)):
         if pat and re.search(pat, text, re.I):
-            if need and not TELECOM_KW.search(re.sub(pat, " ", text, flags=re.I)):
+            if need and not MVNO_CTX.search(re.sub(pat, " ", text, flags=re.I)):
                 continue
             return True, bool(re.search(pat, title, re.I))
     return False, False
@@ -472,7 +484,7 @@ def build_viral_report(day, virals, top_n=3):
             if shown >= top_n:
                 break
         lines.append("")
-    lines.append(f"※ 기준: 자발 글(퀴즈·앱테크·기사 공유 제외) {VIRAL_MIN_POSTS}건↑ · 작성자 {VIRAL_MIN_AUTHORS}곳↑ · "
+    lines.append(f"※ 기준: 자발 글(퀴즈·앱테크·판매·추천인·기사 공유 제외) {VIRAL_MIN_POSTS}건↑ · 작성자 {VIRAL_MIN_AUTHORS}곳↑ · "
                  f"7일 평균 {VIRAL_RATIO:g}배↑")
     return "\n".join(lines)
 
