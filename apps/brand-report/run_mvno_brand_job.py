@@ -1,6 +1,7 @@
 """
 [수정 이력]
-- v1.12 (2026-12-09): RESEND_REPORT_DATES 재발송 모드 추가 (수집 없이 지정 날짜 일일 리포트만 다시 보냄).
+- v1.12 (2026-12-09): 사업자별 합산 = 6사 통계(ktoa_daily) 대조 줄 추가(00시 '최신일자 업데이트'·07:30 재수집 확인).
+  RESEND_REPORT_DATES 재발송 모드 추가 (수집 없이 지정 날짜 일일 리포트만 다시 보냄).
 - v1.11 (2026-11-16): 07:30 재수집 확인 메시지에 선불(010 신규 + MNP IN 합산) 망별 실사업자 수와
   망 통합 사업자 수를 표시. 대상일이 일요일 등 실적 0인 날은 사업자 0개 대신 '실적 없음'으로 표시.
   '사업자별 MNP' → '후불 MNP', '이상 없음' → '수집 완료', 후불·선불 블록 사이 빈 줄,
@@ -105,6 +106,50 @@ def run_scraper() -> bool:
         return False
     print("[1/2] 수집 완료", flush=True)
     return True
+
+
+def verify_vs_daily(target_date: str) -> tuple:
+    """[추가 20261209] 사업자별 합산(ktoa_carrier_summary)이 6사 통계(ktoa_daily)와 같은지 월초~대상일 대조.
+    비교: 전체 합계(total_in 합 = ktoa_daily.total), 망별 MVNO 유입·이탈(S/K/L-MVNO = mvno_in/out SM/KM/LM).
+    반환 (검사한 날 수, 불일치 줄 목록). 12/7~8 사업자 4곳 누락(합계 −430·−320)이 며칠 동안 안 보였던 것 재발 방지."""
+    from google.cloud import firestore
+    db = firestore.Client(project=PROJECT_ID, database=DATABASE_ID)
+    net = {"S-MVNO": "SM", "K-MVNO": "KM", "L-MVNO": "LM"}
+    checked, bad = 0, []
+    d = date.fromisoformat(target_date[:8] + "01")
+    end = date.fromisoformat(target_date)
+    while d <= end:
+        ds = d.isoformat()
+        d += timedelta(days=1)
+        kd = db.collection("ktoa_daily").document(ds).get().to_dict() or {}
+        if not kd.get("total"):
+            continue   # 일요일·미수집
+        cs = db.collection("ktoa_carrier_summary").document(ds).get().to_dict() or {}
+        ti, to = cs.get("total_in") or {}, cs.get("total_out") or {}
+        checked += 1
+        parts = []
+        if sum(ti.values()) != kd["total"]:
+            parts.append(f"합계 {sum(ti.values()):,}/{kd['total']:,}")
+        for k, v in net.items():
+            for lab, a, b in (("IN", ti.get(k, 0), (kd.get("mvno_in") or {}).get(v)),
+                              ("OUT", to.get(k, 0), (kd.get("mvno_out") or {}).get(v))):
+                if b is not None and a != b:
+                    parts.append(f"{v} {lab} {a:,}/{b:,}")
+        if parts:
+            bad.append(f"  - {ds[5:]} : " + ", ".join(parts) + " (사업자합/6사)")
+    return checked, bad
+
+
+def _verify_line(target_date: str) -> str:
+    """검증 결과 한 줄 (+불일치 상세). 실패해도 메시지 흐름은 막지 않음."""
+    try:
+        n, bad = verify_vs_daily(target_date)
+        if not bad:
+            return f"· 6사 합계 검증 : 일치 ({int(target_date[5:7])}/1~{int(target_date[5:7])}/{int(target_date[8:])}, {n}일)"
+        return (f"· 6사 합계 검증 : ⚠️ 불일치 {len(bad)}일 (사업자 누락 가능성 - 사업자 목록 확인)\n"
+                + "\n".join(bad[:7]) + ("\n  - 외 %d일" % (len(bad) - 7) if len(bad) > 7 else ""))
+    except Exception as e:
+        return f"· 6사 합계 검증 : 확인 실패 ({e})"
 
 
 def run_report(target_date: str) -> bool:
@@ -400,7 +445,8 @@ def main():
     from ktoa_mvno_scraper import tg_send_personal
     tg_send_personal(f"✅ 최신일자 업데이트 ({target_date})\n"
                      f"· 사업자별 MNP 실적 : {brand_status}\n"
-                     f"· 선불 실적 : {prepaid_status}")
+                     f"· 선불 실적 : {prepaid_status}\n"
+                     + _verify_line(target_date))
     print("=== 전체 완료 ===", flush=True)
 
 
@@ -556,6 +602,7 @@ def run_morning_verify(target_date: str, target_date_obj: date) -> None:
     else:
         lines.append("· 후불 MNP : ⚠️ 재수집 실패 (00시 값 유지)")
 
+    lines.append(_verify_line(target_date))   # v1.12: 사업자합 = 6사 통계 대조
     lines.append("")   # 후불·선불 블록 사이 빈 줄 (v1.11)
     try:
         from ktoa_prepaid_scraper import run_daily
