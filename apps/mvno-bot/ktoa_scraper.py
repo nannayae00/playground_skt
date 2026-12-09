@@ -283,11 +283,17 @@ def _record_scrape_failure(err: Exception) -> None:
                   'last_error': f"{type(err).__name__}: {str(err)[:200]}"}
         mins = (now - first).total_seconds() / 60
         if not data.get('alerted') and mins >= _HEALTH_ALERT_AFTER_MIN:
+            login_fail = '로그인 실패' in str(err)
+            cause = ("KTOA 로그인 실패 (비밀번호 변경·계정 잠김 확인 필요, 실패 화면 첨부)" if login_fail
+                     else f"{type(err).__name__} (KTOA 사이트 응답 없음 가능성)")
             _health_alert(
                 f"⚠️ KTOA 수집 장애\n"
                 f"{first.strftime('%H:%M')}부터 {int(mins)}분째 실패 ({count}회)\n"
-                f"원인: {type(err).__name__} (KTOA 사이트 응답 없음 가능성)\n"
+                f"원인: {cause}\n"
                 f"→ 실적 메시지 발송 중단 중, 복구되면 다시 알림")
+            if login_fail:
+                note = (_LOGIN_FAIL_SHOT or {}).get('note') or ''
+                _send_login_fail_photo("KTOA 로그인 실패 화면" + (f"\n화면 문구: {note}" if note else ""))
             update['alerted'] = True
         ref.set(update, merge=True)
     except Exception as e:
@@ -312,6 +318,55 @@ def _record_scrape_success() -> None:
                  'recovered_at': datetime.now(KST)}, merge=True)
     except Exception as e:
         log.error(f"장애 상태 초기화 실패: {e}")
+
+
+_LOGIN_FAIL_SHOT = None   # [추가 20261206] 마지막 로그인 실패 화면 {png, note} - 장애 알림에 사진으로 첨부
+
+
+def _capture_login_failure(driver) -> str:
+    """[추가 20261206] 로그인 실패 직후 화면 캡처 + 경고창/안내 문구 수집 (비밀번호 칸은 화면에 ●로만 보임)."""
+    global _LOGIN_FAIL_SHOT
+    note = ''
+    try:
+        a = driver.switch_to.alert
+        note = (a.text or '').strip()
+        a.accept()
+    except Exception:
+        pass
+    if not note:
+        try:
+            body = driver.find_element(By.TAG_NAME, 'body').text
+            # [수정 20261207] KTOA는 JS 경고창이 아니라 화면 안 팝업으로 'ID/패스워드 불일치'를 띄움 → 문구 조건 보완
+            hits = [l.strip() for l in body.splitlines()
+                    if len(l.strip()) <= 80 and any(k in l for k in (
+                        '비밀번호', '패스워드', '일치', '아이디', 'ID', '잠금', '잠김', '실패',
+                        '변경', '오류', '만료', '초과', '차단'))]
+            note = ' / '.join(hits[:3])[:200]
+        except Exception:
+            pass
+    try:
+        _LOGIN_FAIL_SHOT = {'png': driver.get_screenshot_as_png(), 'note': note}
+    except Exception as e:
+        log.warning(f"로그인 실패 화면 캡처 실패: {e}")
+    return note
+
+
+def _send_login_fail_photo(caption: str) -> None:
+    """[추가 20261206] 장애 알림과 같은 방으로 로그인 실패 화면 전송."""
+    if not _LOGIN_FAIL_SHOT or not _LOGIN_FAIL_SHOT.get('png'):
+        return
+    try:
+        from ktoa_morning_check import PERSONAL_CHAT
+        token = os.environ.get('TELEGRAM_TOKEN', '')
+        if not token:
+            return
+        r = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto",
+                          data={'chat_id': PERSONAL_CHAT, 'caption': caption[:1000]},
+                          files={'photo': ('ktoa_login_fail.png', _LOGIN_FAIL_SHOT['png'], 'image/png')},
+                          timeout=20)
+        log.info(f"로그인 실패 화면 전송: {r.status_code}")
+    except Exception as e:
+        log.error(f"로그인 실패 화면 전송 실패: {e}")
 
 
 def login(driver: webdriver.Chrome) -> None:
@@ -352,11 +407,14 @@ def login(driver: webdriver.Chrome) -> None:
             log.info("로그인 완료")
             return
 
-        log.warning(f"로그인 실패로 추정({i}번째 비밀번호 후보) - 다음 후보로 재시도")
+        note = _capture_login_failure(driver)
+        log.warning(f"로그인 실패로 추정({i}번째 비밀번호 후보) - 다음 후보로 재시도"
+                    + (f" | 화면 문구: {note}" if note else ""))
 
     raise RuntimeError(
         f"비밀번호 후보 {len(candidates)}개 전부 로그인 실패 - "
         f"KTOA_USER_PW_CANDIDATES 최신값 확인 필요(3개월 주기 변경)"
+        + (f" | 화면 문구: {_LOGIN_FAIL_SHOT['note']}" if _LOGIN_FAIL_SHOT and _LOGIN_FAIL_SHOT.get('note') else "")
     )
 
 

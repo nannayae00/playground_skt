@@ -228,6 +228,52 @@ def get_driver() -> webdriver.Chrome:
     return driver
 
 
+def _login_fail_alert(driver, n: int) -> str:
+    """[추가 20261206] 비밀번호 후보 전부 실패 시 화면 캡처를 개인방으로 전송 (같은 날 6시간에 1번만).
+    경고창/안내 문구도 읽어서 사진 설명에 넣음. 비밀번호 칸은 화면에 ●로만 보임."""
+    note = ''
+    try:
+        a = driver.switch_to.alert
+        note = (a.text or '').strip()
+        a.accept()
+    except Exception:
+        pass
+    if not note:
+        try:
+            body = driver.find_element(By.TAG_NAME, 'body').text
+            # [수정 20261207] KTOA는 JS 경고창이 아니라 화면 안 팝업으로 'ID/패스워드 불일치'를 띄움 → 문구 조건 보완
+            hits = [l.strip() for l in body.splitlines()
+                    if len(l.strip()) <= 80 and any(k in l for k in (
+                        '비밀번호', '패스워드', '일치', '아이디', 'ID', '잠금', '잠김', '실패',
+                        '변경', '오류', '만료', '초과', '차단'))]
+            note = ' / '.join(hits[:3])[:200]
+        except Exception:
+            pass
+    try:
+        import requests
+        from google.cloud import firestore
+        db = firestore.Client(project=os.environ.get('GCP_PROJECT', 'mvno-484509'), database='mvno-data')
+        ref = db.collection('ktoa_health').document('brand_login')
+        last = (ref.get().to_dict() or {}).get('last_shot_at')
+        now = datetime.now(timezone.utc)
+        if last and (now - last).total_seconds() < 6 * 3600:
+            return note
+        token = os.environ.get("TELEGRAM_TOKEN")
+        if token:
+            cap = f"⚠️ KTOA 로그인 실패 (사업자별 수집, 비밀번호 후보 {n}개 전부)\n비밀번호 변경·계정 잠김 확인 필요"
+            if note:
+                cap += f"\n화면 문구: {note}"
+            requests.post(f"https://api.telegram.org/bot{token}/sendPhoto",
+                          data={"chat_id": PERSONAL_CHAT_ID, "caption": cap[:1000]},
+                          files={"photo": ("ktoa_login_fail.png", driver.get_screenshot_as_png(), "image/png")},
+                          timeout=20)
+            ref.set({'last_shot_at': now, 'note': note}, merge=True)
+            log.info("로그인 실패 화면 전송 (개인방)")
+    except Exception as e:
+        log.warning(f"로그인 실패 화면 전송 실패 (무시): {e}")
+    return note
+
+
 def login(driver: webdriver.Chrome) -> None:
     """
     비밀번호 후보(_get_pw_candidates())를 순서대로 시도 - 로그인 폼(#userid)이
@@ -274,9 +320,11 @@ def login(driver: webdriver.Chrome) -> None:
 
         log.warning(f"로그인 실패로 추정({i}번째 비밀번호 후보) - 다음 후보로 재시도")
 
+    note = _login_fail_alert(driver, len(candidates))
     raise RuntimeError(
         f"비밀번호 후보 {len(candidates)}개 전부 로그인 실패 - "
         f"KTOA_USER_PW_CANDIDATES 최신값 확인 필요(3개월 주기 변경)"
+        + (f" | 화면 문구: {note}" if note else "")
     )
 
 
@@ -312,6 +360,32 @@ def navigate_to_mnp_operator_view(driver: webdriver.Chrome) -> None:
     log.info("MNP 등록현황(사업자) 화면 진입 완료")
 
 
+def _check_operator_count(operators: list) -> None:
+    """[추가 20261209] 사업자 목록이 직전 수집보다 줄면 경고(로그 + 개인방). 기준은 ktoa_health/brand_operator_list."""
+    try:
+        from google.cloud import firestore
+        db = firestore.Client(project=os.environ.get('GCP_PROJECT', 'mvno-484509'), database='mvno-data')
+        ref = db.collection('ktoa_health').document('brand_operator_list')
+        prev = ref.get().to_dict() or {}
+        names = sorted(o['name'] for o in operators)
+        prev_names = prev.get('names') or []
+        missing = sorted(set(prev_names) - set(names))
+        if prev_names and len(names) < len(prev_names):
+            msg = (f"⚠️ KTOA 사업자 목록 감소: {len(prev_names)}개 → {len(names)}개\n"
+                   f"빠진 사업자: {', '.join(missing[:15])}{' 외' if len(missing) > 15 else ''}\n"
+                   f"(팝업 구조 변경·잘림 가능성 - 해당 사업자 실적이 수집되지 않음)")
+            log.warning(msg.replace('\n', ' | '))
+            tg_send_personal(msg)
+            # 기준은 줄어든 목록으로 덮어쓰지 않음(복구되면 다시 같은 수로 맞춰짐)
+            ref.set({'last_count': len(names), 'last_missing': missing,
+                     'last_checked_at': datetime.now(timezone.utc)}, merge=True)
+        else:
+            ref.set({'count': len(names), 'names': names, 'last_count': len(names), 'last_missing': [],
+                     'updated_at': datetime.now(timezone.utc)}, merge=True)
+    except Exception as e:
+        log.warning(f"사업자 목록 수 비교 실패 (무시): {e}")
+
+
 def get_operator_list(driver: webdriver.Chrome) -> list[dict]:
     """
     사업자 선택 팝업에서 전체 사업자 (code, name, network) 추출.
@@ -330,16 +404,16 @@ def get_operator_list(driver: webdriver.Chrome) -> list[dict]:
     time.sleep(0.5)
     _debug_screenshot(driver, "06_popup_opened")
 
-    items = driver.find_elements(By.CSS_SELECTOR, "#poptbody li.menuPup")
-    log.info(f"팝업 내 li.menuPup 요소 개수: {len(items)}")
-    if items:
-        # 첫 항목의 실제 속성값들을 로그로 남겨 진단 (value/attr 정확한 이름 확인용)
-        first = items[0]
-        log.info(
-            f"[DEBUG] 첫 항목 text={first.text!r} "
-            f"value={first.get_attribute('value')!r} "
-            f"outerHTML={driver.execute_script('return arguments[0].outerHTML;', first)!r}"
-        )
+    # [수정 20261209] Selenium .text는 화면에 보이는 글자만 돌려줌 → 팝업 열 맨 아래가 잘려
+    # 안 보이는 항목(12/7~ 미니게이트KT·유니컴즈KT·앤알커뮤니케이션LG·핀샷KT)은 이름이 ''로 읽혀
+    # 조용히 빠졌음(131→127개). DOM 전체를 JS로 한 번에 읽음(textContent - 스크롤·overflow 무관).
+    raw = driver.execute_script(
+        "return Array.from(document.querySelectorAll('#poptbody li.menuPup'))"
+        ".map(li => [(li.getAttribute('value')||'').trim(), (li.textContent||'').trim()]);") or []
+    visible = sum(1 for e in driver.find_elements(By.CSS_SELECTOR, "#poptbody li.menuPup") if e.text.strip())
+    log.info(f"팝업 내 li.menuPup 요소 개수: {len(raw)} (화면에 보이는 것 {visible}개)")
+    if raw:
+        log.info(f"[DEBUG] 첫 항목 value={raw[0][0]!r} text={raw[0][1]!r}")
     operators = []
     skipped = []
 
@@ -355,12 +429,10 @@ def get_operator_list(driver: webdriver.Chrome) -> list[dict]:
     # KCT는 KT가 아니라 SKT 소속(S-MVNO)임을 골드 스탠다드 대조로 확인함(2026-07-28).
     EXTRA_CODES = {"KCT": "SKT", "SKL": "SKT", "CJM": "KT", "ONS": "KT"}
 
-    for item in items:
-        # Selenium get_attribute('value')가 <li>의 DOM 프로퍼티(value=0)와 충돌할 수 있어
-        # JS getAttribute()로 HTML 속성값을 명시적으로 읽음
-        code = (driver.execute_script("return arguments[0].getAttribute('value');", item) or "").strip()
-        name = item.text.strip()
+    blank = 0
+    for code, name in raw:
         if not code or not name:
+            blank += 1
             continue
 
         if code in MNO_CODES:
@@ -379,6 +451,9 @@ def get_operator_list(driver: webdriver.Chrome) -> list[dict]:
         operators.append({"code": code, "name": name, "network": net})
 
     log.info(f"사업자 목록 추출 완료: {len(operators)}개 (제외 {len(skipped)}개: {', '.join(skipped[:10])}{'...' if len(skipped) > 10 else ''})")
+    if blank:
+        log.warning(f"사업자 목록: 코드나 이름이 빈 항목 {blank}개 (목록에서 빠짐)")
+    _check_operator_count(operators)
 
     # 팝업 닫기 (바깥 클릭 or X 버튼)
     # 목록 추출용으로만 열었으므로, 사이트 자체 닫기 함수로 정리

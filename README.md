@@ -47,6 +47,7 @@ gcloud run jobs update <작업명> --region asia-northeast3 --image <이미지>@
 
 ## 비밀값
 
+- KTOA 로그인 비밀번호: 작업 4개(`ktoa-collector`, `mvno-brand-report-job`, `mvno-new-data-check-job`, `ktoa-prepaid-job`)의 `KTOA_USER_PW`·`KTOA_USER_PW_CANDIDATES`(콤마 구분, 맞는 값을 맨 앞에). 변경일은 같은 작업의 `KTOA_PW_CHANGED_AT`에 적어 둠. 최근 변경: 2026-12-06 오전 사이트에서 변경됨 → 12-07 1번 후보로 교체(10:11~다음날 09:09 수집 장애). 로그인 실패 시 장애 알림에 실패 화면 캡처가 붙음.
 - 토큰, API 키, 비밀번호는 저장소에 넣지 않습니다. Secret Manager 또는 Cloud Run 환경변수에만 둡니다.
 - 가져오면서 코드에 직접 적혀 있던 텔레그램 토큰과 Gemini 키를 환경변수(`TELEGRAM_TOKEN`, `GEMINI_API_KEY`) 참조로 바꿨습니다.
 - `price-monitor/deploy.sh`와 `mvno-issue-collector/deploy.sh`는 실행할 때 셸 환경변수 `GEMINI_API_KEY`(필요 시 `TELEGRAM_TOKEN`)가 있어야 합니다.
