@@ -1,6 +1,7 @@
 """
 [수정 이력]
 - v1.12 (2026-12-09): 사업자별 합산 = 6사 통계(ktoa_daily) 대조 줄 추가(00시 '최신일자 업데이트'·07:30 재수집 확인).
+  선불 망합계 검증 줄(ktoa_prepaid_summary.check), 수집 제외 코드 알림(ktoa_mvno_scraper).
   RESEND_REPORT_DATES 재발송 모드 추가 (수집 없이 지정 날짜 일일 리포트만 다시 보냄).
 - v1.11 (2026-11-16): 07:30 재수집 확인 메시지에 선불(010 신규 + MNP IN 합산) 망별 실사업자 수와
   망 통합 사업자 수를 표시. 대상일이 일요일 등 실적 0인 날은 사업자 0개 대신 '실적 없음'으로 표시.
@@ -138,6 +139,31 @@ def verify_vs_daily(target_date: str) -> tuple:
         if parts:
             bad.append(f"  - {ds[5:]} : " + ", ".join(parts) + " (사업자합/6사)")
     return checked, bad
+
+
+def _prepaid_verify_line(target_date: str) -> str:
+    """[추가 20261209] 선불: 사업자 합 = 망 합계(ktoa_prepaid_summary.check) 월초~대상일 확인."""
+    try:
+        from google.cloud import firestore
+        db = firestore.Client(project=PROJECT_ID, database=DATABASE_ID)
+        bad, n = [], 0
+        for doc in (db.collection("ktoa_prepaid_summary")
+                      .where("date", ">=", target_date[:8] + "01").where("date", "<=", target_date).stream()):
+            x = doc.to_dict()
+            chk = x.get("check") or {}
+            if not chk or not x.get("brands"):
+                continue   # 실적 없는 날
+            n += 1
+            nets = [k for k, ok in chk.items() if not ok]
+            if nets:
+                bad.append(f"  - {doc.id[5:]} : {', '.join(nets)} 사업자 합 ≠ 망 합계")
+        m, d = int(target_date[5:7]), int(target_date[8:])
+        if not bad:
+            return f"· 선불 망합계 검증 : 일치 ({m}/1~{m}/{d}, {n}일)"
+        return (f"· 선불 망합계 검증 : ⚠️ 불일치 {len(bad)}일 (사업자 블록 누락 가능성)\n"
+                + "\n".join(bad[:7]) + ("\n  - 외 %d일" % (len(bad) - 7) if len(bad) > 7 else ""))
+    except Exception as e:
+        return f"· 선불 망합계 검증 : 확인 실패 ({e})"
 
 
 def _verify_line(target_date: str) -> str:
@@ -446,7 +472,8 @@ def main():
     tg_send_personal(f"✅ 최신일자 업데이트 ({target_date})\n"
                      f"· 사업자별 MNP 실적 : {brand_status}\n"
                      f"· 선불 실적 : {prepaid_status}\n"
-                     + _verify_line(target_date))
+                     + _verify_line(target_date) + "\n"
+                     + _prepaid_verify_line(target_date))
     print("=== 전체 완료 ===", flush=True)
 
 
@@ -620,6 +647,7 @@ def run_morning_verify(target_date: str, target_date_obj: date) -> None:
         lines += d
     except Exception as e:
         lines.append(f"· 선불(010·MNP) : ⚠️ 재수집 실패 ({e})")
+    lines.append(_prepaid_verify_line(target_date))   # v1.12: 선불 사업자합 = 망 합계
 
     if any(l.startswith("· ") and "변경" in l for l in lines):
         lines.append("(DB는 재수집 값으로 갱신됨, 리포트는 재발송 안 함)")

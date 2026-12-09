@@ -360,6 +360,27 @@ def navigate_to_mnp_operator_view(driver: webdriver.Chrome) -> None:
     log.info("MNP 등록현황(사업자) 화면 진입 완료")
 
 
+def _alert_skipped_codes(skipped: list) -> None:
+    """[추가 20261209] 코드 형식(S01/K01/L01·MNO·EXTRA)이 안 맞아 수집에서 빠진 팝업 항목을 개인방에 알림.
+    신규 사업자 감지(registry)는 수집 대상 목록 기준이라 여기서 빠지면 감지되지 않음. 같은 코드는 한 번만 알림."""
+    try:
+        from google.cloud import firestore
+        db = firestore.Client(project=os.environ.get('GCP_PROJECT', 'mvno-484509'), database='mvno-data')
+        ref = db.collection('ktoa_health').document('brand_operator_list')
+        seen = set((ref.get().to_dict() or {}).get('skipped_alerted') or [])
+        new = [x for x in skipped if x not in seen]
+        if not new:
+            return
+        tg_send_personal("⚠️ KTOA 사업자 목록에 수집 제외 항목 발견 (코드 형식 불일치)\n"
+                         + "\n".join(f"  - {x}" for x in new[:15])
+                         + "\n→ 실적이 있는 사업자면 ktoa_mvno_scraper.py EXTRA_CODES에 망 지정 필요"
+                           " (지금은 사업자별 실적·신규 사업자 감지에서 빠짐)")
+        ref.set({'skipped_alerted': sorted(seen | set(new))}, merge=True)
+        log.warning(f"수집 제외 항목 알림: {new}")
+    except Exception as e:
+        log.warning(f"수집 제외 항목 알림 실패 (무시): {e}")
+
+
 def _check_operator_count(operators: list) -> None:
     """[추가 20261209] 사업자 목록이 직전 수집보다 줄면 경고(로그 + 개인방). 기준은 ktoa_health/brand_operator_list."""
     try:
@@ -453,6 +474,8 @@ def get_operator_list(driver: webdriver.Chrome) -> list[dict]:
     log.info(f"사업자 목록 추출 완료: {len(operators)}개 (제외 {len(skipped)}개: {', '.join(skipped[:10])}{'...' if len(skipped) > 10 else ''})")
     if blank:
         log.warning(f"사업자 목록: 코드나 이름이 빈 항목 {blank}개 (목록에서 빠짐)")
+    if skipped:
+        _alert_skipped_codes(skipped)
     _check_operator_count(operators)
 
     # 팝업 닫기 (바깥 클릭 or X 버튼)
