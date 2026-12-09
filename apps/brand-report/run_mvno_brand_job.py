@@ -1,5 +1,6 @@
 """
 [수정 이력]
+- v1.12 (2026-12-09): RESEND_REPORT_DATES 재발송 모드 추가 (수집 없이 지정 날짜 일일 리포트만 다시 보냄).
 - v1.11 (2026-11-16): 07:30 재수집 확인 메시지에 선불(010 신규 + MNP IN 합산) 망별 실사업자 수와
   망 통합 사업자 수를 표시. 대상일이 일요일 등 실적 0인 날은 사업자 0개 대신 '실적 없음'으로 표시.
   '사업자별 MNP' → '후불 MNP', '이상 없음' → '수집 완료', 후불·선불 블록 사이 빈 줄,
@@ -347,6 +348,18 @@ def main():
     # task-timeout을 미리 넉넉히 늘려두고 실행할 것(기본 10분이라 그냥 두면 중간에 끊김):
     #   gcloud run jobs update mvno-brand-report-job --region asia-northeast3 \
     #     --project mvno-484509 --task-timeout=86400
+    # ── 재발송 모드 (v1.12, 2026-12-09): RESEND_REPORT_DATES="YYYY-MM-DD,..." 이면 수집 없이
+    #    그 날짜들의 사업자별 일일 리포트만 다시 보냄 (DB 정정 뒤 잘못 나간 리포트 바로잡기용).
+    #    실행: gcloud run jobs execute mvno-brand-report-job --update-env-vars="^@^RESEND_REPORT_DATES=2026-12-07,2026-12-08"
+    resend = os.environ.get("RESEND_REPORT_DATES")
+    if resend:
+        from ktoa_mvno_scraper import tg_send_personal
+        for d in [x.strip() for x in resend.split(",") if x.strip()]:
+            tg_send_personal(f"🔁 {d} 사업자별 리포트 재발송\n(사업자 목록 4곳 누락 정정: 미니게이트KT·유니컴즈KT·앤알커뮤니케이션LG·핀샷KT)")
+            if not run_report(d):
+                tg_send_personal(f"⚠️ {d} 리포트 재발송 실패")
+        return
+
     backfill_year_env = os.environ.get("BACKFILL_YEAR")
     if backfill_year_env:
         _run_backfill_years(backfill_year_env)
