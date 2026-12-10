@@ -233,6 +233,9 @@ def calc_recent3_avg(cum_tout: int, date_str: str) -> int:
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID        = os.environ["TELEGRAM_CHAT_ID"]
+# [추가 20261210] 일마감(20:01)·수정 일마감(20:25)·순증 매트릭스를 추가로 보낼 방 (RPA 대체, 콤마 구분)
+CLOSING_EXTRA_CHAT_IDS = [c.strip() for c in os.environ.get(
+    "TELEGRAM_CLOSING_CHAT_IDS", "-1005899349535").split(",") if c.strip()]
 
 ALL_KEYS  = ['SKT', 'KT', 'LGU', 'MVNO_SKT', 'MVNO_KT', 'MVNO_LGU']
 MVNO_KEYS = ['MVNO_SKT', 'MVNO_KT', 'MVNO_LGU']
@@ -1207,14 +1210,16 @@ def send_net_matrix_photo(day_matrix: dict, daily_for_cum: dict = None,
         html_text = _nmi.build_html(day_matrix, cum, date_label, cum_label)
         png = _os.path.join(_tf.gettempdir(), 'net_matrix.png')
         _nmi.render_png(html_text, png)
-        with open(png, 'rb') as f:
-            resp = requests.post(f'https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto',
-                                 data={'chat_id': chat_id or CHAT_ID},
-                                 files={'photo': ('net_matrix.png', f, 'image/png')}, timeout=30)
-        if not resp.json().get('ok'):
-            log.error(f'순증 매트릭스 이미지 전송 실패: {resp.text[:200]}')
-        else:
-            log.info('순증 매트릭스 이미지 전송 완료')
+        chats = chat_id if isinstance(chat_id, (list, tuple)) else [chat_id or CHAT_ID]
+        for _cid in chats:
+            with open(png, 'rb') as f:
+                resp = requests.post(f'https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto',
+                                     data={'chat_id': _cid},
+                                     files={'photo': ('net_matrix.png', f, 'image/png')}, timeout=30)
+            if not resp.json().get('ok'):
+                log.error(f'순증 매트릭스 이미지 전송 실패 ({_cid}): {resp.text[:200]}')
+            else:
+                log.info(f'순증 매트릭스 이미지 전송 완료 ({_cid})')
     except Exception as e:
         log.warning(f'순증 매트릭스 이미지 생성/전송 실패 (무시): {e}')
 
@@ -1228,6 +1233,16 @@ def _closing_date_label(daily: dict) -> str:
     return f'{_ds[5:7]}/{_ds[8:10]}({_wd}) 마감'
 
 
+def send_to_closing_rooms(text: str, daily: dict) -> None:
+    """[추가 20261210] 일마감·수정 일마감 텍스트 + 순증 매트릭스(당일+월누적)를 추가 방(CLOSING_EXTRA_CHAT_IDS)에도 전송."""
+    if not CLOSING_EXTRA_CHAT_IDS:
+        return
+    for _cid in CLOSING_EXTRA_CHAT_IDS:
+        _send(text, _cid)
+    send_net_matrix_photo((daily or {}).get('matrix') or {}, daily, _closing_date_label(daily or {}),
+                          chat_id=CLOSING_EXTRA_CHAT_IDS)
+
+
 def send_closing_message(daily: dict, prev_daily: dict = None) -> None:
     """일마감 메시지 전송"""
     try:
@@ -1235,6 +1250,7 @@ def send_closing_message(daily: dict, prev_daily: dict = None) -> None:
         log.info(f'마감 메시지:\n{msg}')
         _send(msg)
         send_net_matrix_photo(daily.get('matrix') or {}, daily, _closing_date_label(daily))
+        send_to_closing_rooms(msg, daily)
         try:
             from net_matrix_store import save_close as _save_nm_c   # [추가 20261104] 일마감 순증 매트릭스 저장
             _save_nm_c(daily)
@@ -1252,9 +1268,9 @@ def send_closing_message(daily: dict, prev_daily: dict = None) -> None:
             log.error(f'폴백 메시지 전송도 실패: {e2}')
 
 
-def _send(msg: str) -> None:
+def _send(msg: str, chat_id: str = None) -> None:
     url     = f'https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage'
-    payload = {'chat_id': CHAT_ID, 'text': msg}
+    payload = {'chat_id': chat_id or CHAT_ID, 'text': msg}
     try:
         resp   = requests.post(url, json=payload, timeout=10)
         result = resp.json()
