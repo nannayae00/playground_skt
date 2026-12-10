@@ -2217,6 +2217,11 @@ def handle_sejong_migration(chat_id, text):
     if str(existing_report_chat_id) != str(chat_id):
         send_telegram_message(existing_report_chat_id, msg)
 
+    # [추가 20261210] 일마감 새 방(RPA 대체, ktoa_telegram.CLOSING_EXTRA_CHAT_IDS)에도 같은 세종 이관 반영 메시지
+    for _cid in getattr(ktoa_telegram, 'CLOSING_EXTRA_CHAT_IDS', []):
+        if str(_cid) not in (str(chat_id), str(existing_report_chat_id)):
+            send_telegram_message(_cid, msg)
+
 
 def handle_message(chat_id, text):
     """일반 메시지 처리"""
