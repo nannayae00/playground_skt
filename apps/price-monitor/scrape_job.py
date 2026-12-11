@@ -1474,7 +1474,7 @@ def send_telegram_file(file_path, caption, source_type='auto'):
 
 
 def send_excel_mail(file_path, caption, body_parts=None):
-    """엑셀 파일을 Gmail로 발송 (chris.mclee@sk.com, jangga@sk.com, herothen@sktelecom.com)
+    """엑셀 파일을 Gmail로 발송 (chris.mclee@sk.com, herothen@sktelecom.com)
     body_parts: [msg1, msg2, msg3, msg4, msg5] 텔레그램 메시지 리스트
       msg1=통합 수집현황 / msg2=일반사업자(3사통합) / msg3=자회사(3사통합) / msg4=MNO(3사통합) / msg5=단독·저렴상세
     """
@@ -1482,7 +1482,7 @@ def send_excel_mail(file_path, caption, body_parts=None):
     gmail_password = os.getenv('GMAIL_APP_PASSWORD', '')
     mail_to_list   = [
         os.getenv('MAIL_TO', 'chris.mclee@sk.com'),
-        'jangga@sk.com',
+        # [수정 20261211] jangga@sk.com 퇴직으로 반송(5.7.1) → 수신처에서 제외
         'herothen@sktelecom.com',
     ]
 
